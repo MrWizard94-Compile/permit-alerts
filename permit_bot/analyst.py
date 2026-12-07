@@ -26,6 +26,7 @@ from typing import Any, Callable
 import requests
 
 from .models import Permit
+from .niches import NICHES
 from .trades import TRADES, is_single_family_only, rule_scope, trade_fit
 
 log = logging.getLogger(__name__)
@@ -219,7 +220,7 @@ def analyze(permits: list[Permit], settings: Any, *, usage_cb: Callable[[str, st
                 fit: dict[str, str] = {}
                 raw_fit = item.get("fit") if isinstance(item.get("fit"), dict) else {}
                 for trade, reason in raw_fit.items():
-                    if trade in TRADES:
+                    if trade in TRADES and trade not in NICHES:  # niche feeds use the strict rules only
                         safe = _safe_text(reason, p, 200)
                         if safe:
                             fit[trade] = safe

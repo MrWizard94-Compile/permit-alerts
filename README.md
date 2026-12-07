@@ -68,7 +68,7 @@ python -m permit_bot clients pause --id 2
 python -m permit_bot report        # the 5-line Monday CEO report
 ```
 
-Trades: `hvac`, `electrical`, `signage`, `roofing`, `fitout`. Cities: `nyc`, `chicago`, `boston`, `seattle`, `los_angeles`, `austin`.
+Trades: `hvac`, `electrical`, `signage`, `roofing`, `fitout`, `solar` (built, not sold yet). Roofing, signage and solar use the strict niche rules in `permit_bot/niches.py`; see `docs/NICHES.md`. Cities: `nyc`, `chicago`, `boston`, `seattle`, `los_angeles`, `austin`.
 
 ---
 

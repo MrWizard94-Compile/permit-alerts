@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 
 from .models import Permit
+from .niches import NICHES, niche_fit
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,9 @@ TRADES: dict[str, Trade] = {
               ("roof", "roofing", "reroof", "re-roof", "membrane", "tpo", "epdm", "parapet", "coping", "gutters",
                "skylight", "skylights", "green roof", "roof deck", "rooftop"),
               "a new building needs a full roof system"),
+        Trade("solar", "Commercial Solar", "solar",
+              ("solar", "photovoltaic", "pv system", "pv modules"),
+              "a new building may include a rooftop solar array"),
         Trade("fitout", "Commercial Fit-Out / Interiors", "fit-out",
               ("interior", "interiors", "tenant improvement", "tenant build-out", "build-out", "buildout", "build out",
                "fit-out", "fitout", "fit out", "renovation", "renovations", "renovate", "remodel", "partitions",
@@ -57,7 +61,9 @@ TRADE_ALIASES = {
     "hvac": "hvac", "mechanical": "hvac", "heating": "hvac", "commercial hvac": "hvac",
     "electrical": "electrical", "electric": "electrical", "electrician": "electrical", "commercial electrical": "electrical",
     "signage": "signage", "sign": "signage", "signs": "signage",
-    "roofing": "roofing", "roof": "roofing",
+    "roofing": "roofing", "roof": "roofing", "reroofing": "roofing", "commercial roofing": "roofing",
+    "solar": "solar", "solar pv": "solar", "pv": "solar", "photovoltaic": "solar", "commercial solar": "solar",
+    "sign": "signage", "sign shop": "signage", "commercial signage": "signage",
     "fitout": "fitout", "fit-out": "fitout", "fit out": "fitout", "interiors": "fitout", "interior": "fitout",
     "tenant improvement": "fitout", "ti": "fitout", "general contractor": "fitout",
 }
@@ -89,7 +95,7 @@ COMMERCIAL_RE = re.compile(
 # Kitchen/bathroom words are a weaker signal: they do not drop a job whose
 # structured occupancy, class, use, permit type, or flag already says commercial.
 RESI_RE = re.compile(
-    r"(townhouse|town house|town-house|dwelling|\bd\.?u\.?s?\b|residential|resid\b|residence|"
+    r"(townhouse|town house|town-house|townhomes?|dwelling|\bd\.?u\.?s?\b|residential|resid\b|residence|"
     r"single|two[- ]family|three[- ]family|\b[1-4][- ]family|multi[- ]?family|apartment|condo|"
     r"bedroom|\bhouse\b|\bhome\b|\bhomes\b|\badu\b|duplex|triplex|"
     r"\b(two|three|four|2|3|4)[- ]units?|\b(two|three|four|2|3|4)[- ]flat)", re.I)
@@ -178,8 +184,10 @@ def _find(keywords: tuple[str, ...], text: str) -> list[str]:
 def trade_fit(p: Permit) -> dict[str, str]:
     """Return {trade_key: reason} for trades this permit is relevant to."""
     text = permit_text(p)
-    fit: dict[str, str] = {}
+    fit: dict[str, str] = dict(niche_fit(p))  # solar, roofing, signage: high-precision rules in niches.py
     for key, trade in TRADES.items():
+        if key in NICHES:
+            continue
         hits = _find(trade.keywords, text)
         if hits:
             quoted = ", ".join(f'"{h}"' for h in hits[:3])

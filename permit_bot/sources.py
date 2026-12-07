@@ -197,6 +197,11 @@ def normalize_chicago(row: dict[str, Any]) -> Permit | None:
         flags.add("signage")
     if "ELECTRIC" in permit_type.upper():
         flags.add("electrical")
+    chicago_work = clean(row.get("work_type")).upper()
+    if chicago_work == "REROOFING":
+        flags.add("roofing")
+    if "SOLAR" in chicago_work:
+        flags.add("solar")
     return Permit(
         source="chicago", city="Chicago", permit_number=number,
         address=f"{street}, Chicago, IL" if street else None,
@@ -314,13 +319,17 @@ def normalize_boston(row: dict[str, Any]) -> Permit | None:
     street = clean(row.get("address"))
     occupancy = clean(row.get("occupancytype"))
     flags = set()
-    if occupancy.upper() == "1-2FAM":
-        flags.add("single_family")  # Boston only publishes "1-2 family"; treated as small residential
+    if re.fullmatch(r"1-\dFAM", occupancy.upper()):
+        flags.add("single_family")  # Boston's 1-2, 1-3, 1-4 and 1-7 family codes: small residential, not commercial
     worktype = clean(row.get("worktype"))
     if worktype.upper() in {"ERECT", "NEWCON"}:
         flags.add("new_building")
     if "SIGN" in worktype.upper():
         flags.add("signage")
+    if worktype.upper() == "ROOF":
+        flags.add("roofing")
+    if worktype.upper() == "SOL":
+        flags.add("solar")
     if worktype.upper() in {"INTREN", "INTEXT"}:
         flags.add("fitout")
     desc = " - ".join(p for p in [clean(row.get("description")), clean(row.get("comments"))] if p)

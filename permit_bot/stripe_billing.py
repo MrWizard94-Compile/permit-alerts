@@ -28,6 +28,7 @@ import requests
 
 from . import db
 from .dispatch import valid_slack_webhook
+from .niches import NICHE_DEFAULT_MIN
 from .sources import resolve_city
 from .trades import resolve_trade
 
@@ -106,10 +107,12 @@ def client_fields_from_session(session: dict[str, Any], default_min: int = 100_0
         if t.strip():
             key = resolve_trade(t)
             (trades.append(key) if key else problems.append(f"unknown trade '{t.strip()}'"))
+    # Niche feeds (roofing, signage, solar) start at their own lower floor unless the checkout sets one.
+    trade_default = min([NICHE_DEFAULT_MIN.get(t, default_min) for t in trades] or [default_min])
     try:
-        min_val = int(float(meta.get("min_valuation") or custom.get("minvaluation") or default_min))
+        min_val = int(float(meta.get("min_valuation") or custom.get("minvaluation") or trade_default))
     except ValueError:
-        min_val = default_min
+        min_val = trade_default
     slack = meta.get("slack_webhook_url") or custom.get("slackwebhook") or custom.get("slackwebhookurl") or ""
     channel = (meta.get("channel") or ("slack" if slack else "email")).lower()
     if channel == "slack" and not valid_slack_webhook(slack):
