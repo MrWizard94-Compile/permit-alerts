@@ -74,6 +74,9 @@ def run(conn, settings: Any, *, mode: str = "live", scheduled: bool = False, for
                                "llm": None}
 
     # 1. Billing sync (live only): replay any Stripe events the webhook may have missed.
+    if mode == "live" and not settings.stripe_secret_key:
+        out("[stripe] STRIPE_SECRET_KEY is not set - billing sync skipped. New paying subscribers will NOT be "
+            "picked up until a Stripe key is added (repo secret STRIPE_SECRET_KEY).")
     if mode == "live" and settings.stripe_secret_key:
         try:
             for line in pull_events(conn, settings.stripe_secret_key, default_min=settings.default_min_valuation):
