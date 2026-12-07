@@ -82,16 +82,47 @@ COMMERCIAL_RE = re.compile(
     r"\b(commercial|retail|office|offices|restaurant|store|stores|mixed[- ]use|warehouse|hotel|school|hospital|"
     r"industrial|tenant|clinic|medical|bank|church|gym|laboratory|data center)\b", re.I)
 
+# Stricter digest screen, ported from the live sample builder. A permit is
+# dropped when its text has a residential signal and no commercial signal.
+# Mixed-use with explicit retail/office/restaurant (or similar) space is kept.
+# "0 residential unit(s)" / "non-residential" is Chicago boilerplate, not a hit.
+RESI_RE = re.compile(
+    r"(townhouse|town house|town-house|dwelling|\bd\.?u\.?s?\b|residential|resid\b|residence|"
+    r"single|two[- ]family|three[- ]family|\b[1-4][- ]family|multi[- ]?family|apartment|condo|"
+    r"kitchen|bathroom|bedroom|\bhouse\b|\bhome\b|\bhomes\b|\badu\b|duplex|triplex|"
+    r"\b(two|three|four|2|3|4)[- ]unit|\b(two|three|four|2|3|4)[- ]flat)", re.I)
+COMM_RE = re.compile(
+    r"\b(commercial|retail|office|offices|restaurant|store|stores|warehouse|hotel|school|hospital|"
+    r"industrial|tenant|clinic|medical|bank|church|gym|laboratory|data center|lab|university|college|"
+    r"factory|manufactur\w*|business|cafe|bar|salon|shop|suite|cancer|mri|mixed[- ]use)\b", re.I)
+ZERO_RESI_RE = re.compile(r"\b0 residential unit\(s\)|non-?residential", re.I)
+R_OCC_RE = re.compile(r"\bR[- ]?[345]\b")  # IBC R-3/R-4/R-5; left case-sensitive to match the sample builder
+
 
 def permit_text(p: Permit) -> str:
     return " ".join([p.description, p.work_type, p.use]).lower()
 
 
+def looks_residential(p: Permit) -> bool:
+    """True for townhouses, 2-4 unit buildings, kitchen/bath remodels, house additions, and similar, when there is no real commercial space."""
+    text = " ".join([p.description, p.work_type, p.use])
+    text = ZERO_RESI_RE.sub(" ", text)
+    resi = bool(RESI_RE.search(text)) or bool(R_OCC_RE.search(text))
+    return resi and not COMM_RE.search(text)
+
+
 def is_single_family_only(p: Permit) -> bool:
-    """True for 1-2 family homes/ADUs with no sign of commercial or larger residential use."""
+    """True when the job should be dropped from a commercial contractor digest.
+
+    Structured city flags (1-2 family, Seattle duplex class, and similar) still
+    win unless the text has a commercial use. Otherwise the stricter sample-builder
+    screen applies, with the original 1-2 family / ADU text screen as a backstop.
+    """
     text = permit_text(p)
     if "single_family" in p.flags:  # structured city field says house/duplex
         return not COMMERCIAL_RE.search(text)
+    if looks_residential(p):
+        return True
     return bool(SINGLE_FAMILY_RE.search(text)) and not NON_HOUSE_RE.search(text)
 
 
@@ -128,15 +159,55 @@ def trade_fit(p: Permit) -> dict[str, str]:
     return fit
 
 
+# Keep these uppercase when sentence-casing an ALL-CAPS city description.
+# Wording is never changed; only capitalization is.
+SCOPE_ACRONYMS = frozenset({
+    "HVAC", "BBQ", "MEP", "CBC", "CBRC", "NFPA", "ADU", "RTU", "RTUS", "AHU", "AHUS",
+    "VAV", "VRF", "TPO", "EPDM", "DDS", "LLC", "INC", "ADA", "IBC", "LED", "MUA",
+    "MRI", "OSHA", "NEC", "IECC", "ASHRAE", "CMU", "EIFS", "PVC", "GSF", "BIDMC",
+    "DFCI", "SPR", "SC", "PV", "EV", "FP", "DU", "DUS",
+})
+_ACRONYM_RE = re.compile(r"\b(" + "|".join(sorted(SCOPE_ACRONYMS, key=len, reverse=True)) + r")\b", re.I)
+# Occupancy / construction codes and mixed letter-digit tokens (R-5, IIIA, A102, 3DU).
+_CODE_RE = re.compile(
+    r"\b(R[- ]?[0-9]+[A-Z]?|[IVX]{1,5}-?[A-B]|[A-Z]-?\d+[A-Z0-9]*|"
+    r"\d+(?!(?:st|nd|rd|th)\b)[A-Z]{1,3})\b",
+    re.I,
+)
+
+
+def sentence_case_scope(text: str) -> str:
+    """Sentence-case ALL-CAPS text, keeping acronyms and codes uppercase."""
+    lowered = text.lower()
+    chars: list[str] = []
+    cap_next = True
+    for ch in lowered:
+        if cap_next and ch.isalpha():
+            chars.append(ch.upper())
+            cap_next = False
+        else:
+            chars.append(ch)
+            if ch in ".!?:":
+                cap_next = True
+    out = "".join(chars)
+    out = _ACRONYM_RE.sub(lambda m: m.group(0).upper(), out)
+    out = _CODE_RE.sub(lambda m: m.group(0).upper(), out)
+    return out
+
+
 def rule_scope(p: Permit, limit: int = 220) -> str:
     text = p.description or ""
     text = re.sub(r"\s+", " ", text).strip()
     if not text:
         return f"{p.work_type or 'Permit'} (no description in the city record)."
     if text.isupper():
-        text = text.capitalize()
+        text = sentence_case_scope(text)
     if len(text) > limit:
         text = text[: limit - 1].rsplit(" ", 1)[0] + "..."
-    work_type = p.work_type.capitalize() if p.work_type.isupper() else p.work_type
+    if p.work_type:
+        parts = [sentence_case_scope(part) if part.isupper() else part for part in p.work_type.split(" / ")]
+        work_type = " / ".join(parts)
+    else:
+        work_type = ""
     prefix = f"{work_type}: " if work_type else ""
     return prefix + text

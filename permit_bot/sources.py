@@ -123,6 +123,24 @@ def normalize_nyc(row: dict[str, Any]) -> Permit | None:
     )
 
 
+
+# Chicago labels many interior jobs "PERMIT - NEW CONSTRUCTION" (for example a
+# bank-branch build-out). Only treat the record as a new building when the work
+# description actually describes one. Same patterns as the live sample builder.
+REAL_NEW_CONSTRUCTION_RE = re.compile(
+    r"\b(erect|new construction|new building|new \d+[- ]?story|"
+    r"new (one|two|three|four|five|six)[- ]story|"
+    r"proposed new|ground[- ]up|new \d+[- ]?sf|new [\d,]+ ?sf|"
+    r"new .{0,25}(hospital|building|warehouse|facility))\b",
+    re.I,
+)
+
+
+def is_real_new_construction(description: str) -> bool:
+    """True when the work description itself says this is a new building."""
+    return bool(REAL_NEW_CONSTRUCTION_RE.search(description or ""))
+
+
 CHICAGO_CONTACT_PRIORITY = ("GENERAL CONTRACTOR", "OWNER", "CONTRACTOR", "ARCHITECT")
 TRADE_CONTRACTOR_WORDS = {
     "hvac": ("VENTILATION", "REFRIGERATION", "HVAC", "HEATING", "MECHANICAL"),
@@ -171,8 +189,9 @@ def normalize_chicago(row: dict[str, Any]) -> Permit | None:
         if trade and name:
             trade_contacts.setdefault(trade, name)
     permit_type = clean(row.get("permit_type"))
+    description = clean(row.get("work_description"))
     flags = set()
-    if "NEW CONSTRUCTION" in permit_type.upper():
+    if "NEW CONSTRUCTION" in permit_type.upper() and is_real_new_construction(description):
         flags.add("new_building")
     if "SIGNS" in permit_type.upper():
         flags.add("signage")
@@ -184,7 +203,7 @@ def normalize_chicago(row: dict[str, Any]) -> Permit | None:
         valuation=parse_money(row.get("reported_cost")),
         contact="; ".join(chosen) or None,
         event_date=ymd(row.get("issue_date")), date_kind="Issued",
-        description=clean(row.get("work_description")),
+        description=description,
         work_type=" / ".join(p for p in [permit_type.replace("PERMIT - ", "").replace("PERMIT – ", ""), clean(row.get("work_type"))] if p),
         use="", dwelling_units="", link=None, trade_contacts=trade_contacts, flags=flags, raw=row,
     )
