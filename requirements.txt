@@ -1,0 +1,7 @@
+# Core pipeline (daily digest)
+requests>=2.31,<3
+python-dotenv>=1.0,<2
+# Stripe webhook listener (only needed where the webhook runs)
+flask>=3.0,<4
+# Tests
+pytest>=8,<10
