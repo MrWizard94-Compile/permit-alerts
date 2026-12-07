@@ -344,6 +344,32 @@
       "contact_5_type": "CONTRACTOR-PLUMBER/PLUMBING",
       "contact_6_name": "JOHN'S HEATING",
       "contact_6_type": "CONTRACTOR-VENTILATION"
+    },
+    "B200521483": {
+      "permit_": "B200521483",
+      "id": "N3015402",
+      "street_number": "2500",
+      "street_direction": "W",
+      "street_name": "BRADLEY PL",
+      "reported_cost": "105899",
+      "issue_date": "2026-12-02T00:00:00.000",
+      "permit_type": "PERMIT \u2013 EXPRESS PERMIT PROGRAM",
+      "work_description": "REPAIR/REPLACEMENT AFFECTING 1 SYSTEMS :   2 ROOFTOP PACKAGED UNIT(TRANE YSK120A4S0H) . ELECTRICAL WORK UNDER THIS PERMIT = YES . LOCATIONS: 0 RESIDENTIAL UNIT(S), 1 NON-RESIDENTIAL UNIT(S), EXTERIOR WORK,  REMOVE AND REPLACE TWO UNITS ON ROOFTOP.",
+      "work_type": "Mechanical Work",
+      "contact_1_name": "HGIT BRADLEY BUSINESS CENTER II  LLC",
+      "contact_1_type": "OWNER",
+      "contact_2_name": "ALVAREZ SANDRA",
+      "contact_2_type": "WEB APPLICANT",
+      "contact_3_name": "STEARN HOWARD C",
+      "contact_3_type": "REGISTERED DESIGN PROFESSIONAL",
+      "contact_4_name": "WESTSIDE MECHANCIAL DESIGN/BUILD LLC",
+      "contact_4_type": "GENERAL CONTRACTOR",
+      "contact_5_name": "ALVAREZ SANDRA",
+      "contact_5_type": "EXPEDITER",
+      "contact_6_name": "BURNHAM NATIONWIDE, INC.",
+      "contact_6_type": "EXPEDITER",
+      "contact_7_name": "K&K ELECTRICAL CONTROL INC",
+      "contact_7_type": "ELECTRICAL CONTRACTOR"
     }
   },
   "boston": {

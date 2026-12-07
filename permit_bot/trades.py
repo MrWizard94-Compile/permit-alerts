@@ -86,29 +86,61 @@ COMMERCIAL_RE = re.compile(
 # dropped when its text has a residential signal and no commercial signal.
 # Mixed-use with explicit retail/office/restaurant (or similar) space is kept.
 # "0 residential unit(s)" / "non-residential" is Chicago boilerplate, not a hit.
+# Kitchen/bathroom words are a weaker signal: they do not drop a job whose
+# structured occupancy, class, use, permit type, or flag already says commercial.
 RESI_RE = re.compile(
     r"(townhouse|town house|town-house|dwelling|\bd\.?u\.?s?\b|residential|resid\b|residence|"
     r"single|two[- ]family|three[- ]family|\b[1-4][- ]family|multi[- ]?family|apartment|condo|"
-    r"kitchen|bathroom|bedroom|\bhouse\b|\bhome\b|\bhomes\b|\badu\b|duplex|triplex|"
-    r"\b(two|three|four|2|3|4)[- ]unit|\b(two|three|four|2|3|4)[- ]flat)", re.I)
+    r"bedroom|\bhouse\b|\bhome\b|\bhomes\b|\badu\b|duplex|triplex|"
+    r"\b(two|three|four|2|3|4)[- ]units?|\b(two|three|four|2|3|4)[- ]flat)", re.I)
+SOFT_RESI_RE = re.compile(r"\b(kitchens?|bathrooms?)\b", re.I)
 COMM_RE = re.compile(
     r"\b(commercial|retail|office|offices|restaurant|store|stores|warehouse|hotel|school|hospital|"
     r"industrial|tenant|clinic|medical|bank|church|gym|laboratory|data center|lab|university|college|"
     r"factory|manufactur\w*|business|cafe|bar|salon|shop|suite|cancer|mri|mixed[- ]use)\b", re.I)
 ZERO_RESI_RE = re.compile(r"\b0 residential unit\(s\)|non-?residential", re.I)
 R_OCC_RE = re.compile(r"\bR[- ]?[345]\b")  # IBC R-3/R-4/R-5; left case-sensitive to match the sample builder
+# 2-4 "units" must mean dwellings, not RTUs / AC / condensing / rooftop equipment.
+MECH_UNIT_RE = re.compile(
+    r"\b(?:(?:rooftop(?:\s+packaged)?|packaged(?:\s+rooftop)?|condensing|condenser|"
+    r"air[- ]handl(?:er|ing)|a/?c|ac|hvac|mechanical|furnace|boiler|"
+    r"makeup[- ]air|make[- ]up[- ]air)\s+)?(?:rtus?|units?)\s+"
+    r"(?:on|onto|at)\s+(?:the\s+)?(?:roof|rooftops?)\b|"
+    r"\b(?:rooftop(?:\s+packaged)?|packaged(?:\s+rooftop)?|condensing|condenser|"
+    r"air[- ]handl(?:er|ing)|a/?c|ac|hvac|mechanical|furnace|boiler|"
+    r"makeup[- ]air|make[- ]up[- ]air)\s+(?:rtus?|units?)\b|"
+    r"\b(?:roof|rooftop)\s+(?:packaged\s+)?(?:rtus?|units?)\b|"
+    r"\brtus?\b",
+    re.I,
+)
+STRUCTURED_COMMERCIAL_RE = re.compile(
+    r"(?:occupancy|class|use|building type)\s*:\s*(comm|commercial|mixed)\b",
+    re.I,
+)
 
 
 def permit_text(p: Permit) -> str:
     return " ".join([p.description, p.work_type, p.use]).lower()
 
 
+def is_structured_commercial(p: Permit) -> bool:
+    """True when a city occupancy, class, use, permit type, or flag already says commercial."""
+    if "commercial" in p.flags:
+        return True
+    if STRUCTURED_COMMERCIAL_RE.search(p.use or ""):
+        return True
+    return bool(re.search(r"\bcommercial\b", p.work_type or "", re.I))
+
+
 def looks_residential(p: Permit) -> bool:
     """True for townhouses, 2-4 unit buildings, kitchen/bath remodels, house additions, and similar, when there is no real commercial space."""
     text = " ".join([p.description, p.work_type, p.use])
     text = ZERO_RESI_RE.sub(" ", text)
+    text = MECH_UNIT_RE.sub(" ", text)
     resi = bool(RESI_RE.search(text)) or bool(R_OCC_RE.search(text))
-    return resi and not COMM_RE.search(text)
+    if not resi and not is_structured_commercial(p):
+        resi = bool(SOFT_RESI_RE.search(text))
+    return bool(resi and not COMM_RE.search(text))
 
 
 def is_single_family_only(p: Permit) -> bool:

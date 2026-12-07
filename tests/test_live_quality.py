@@ -121,14 +121,32 @@ def test_commercial_and_mixed_use_with_real_commercial_space_are_kept():
         assert rules_analysis(p).qualifies, number
 
 
-def test_sample_builder_also_dropped_commercial_jobs_that_only_mention_kitchens_or_bathrooms():
-    # Ported screen matches the published samples, including these two quirks:
-    # a commercial plumbing fit-out with "kitchens" and a Comm occupancy job
-    # whose text only adds "bathrooms", with no other commercial keyword.
-    for number in ("PL1922151", "SF1921942"):
-        p = boston(number)
-        assert p.use.lower().startswith("occupancy: comm")
-        assert is_single_family_only(p), number
+def test_structured_commercial_kitchen_or_bath_alone_is_not_dropped():
+    # City occupancy is Comm; kitchen/bathroom words alone must not drop the lead.
+    kitchens = boston("PL1922151")
+    assert kitchens.use.lower().startswith("occupancy: comm")
+    assert "kitchen" in kitchens.description.lower()
+    assert not is_single_family_only(kitchens)
+    assert rules_analysis(kitchens).qualifies
+    assert "fitout" in trade_fit(kitchens)
+
+    baths = boston("SF1921942")
+    assert baths.use.lower().startswith("occupancy: comm")
+    assert "bathroom" in baths.description.lower()
+    assert not is_single_family_only(baths)
+    assert rules_analysis(baths).qualifies
+    assert "fitout" in trade_fit(baths)
+
+
+def test_rooftop_hvac_units_are_not_treated_as_residential():
+    # "TWO UNITS ON ROOFTOP" / "ROOFTOP PACKAGED UNIT" are mechanical units, not dwellings.
+    p = chicago("B200521483")
+    assert "two units on rooftop" in p.description.lower()
+    assert "rooftop packaged unit" in p.description.lower()
+    assert "0 residential unit(s)" in p.description.lower()
+    assert not is_single_family_only(p)
+    assert rules_analysis(p).qualifies
+    assert "hvac" in trade_fit(p)
 
 
 # ---------------------------------------------------------------------------
