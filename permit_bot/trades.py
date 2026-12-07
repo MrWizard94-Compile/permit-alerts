@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 
 from .models import Permit
-from .niches import NICHES, niche_fit
+from .niches import FINISHED_RE, NICHES, niche_fit
 
 
 @dataclass(frozen=True)
@@ -147,6 +147,16 @@ def looks_residential(p: Permit) -> bool:
     if not resi and not is_structured_commercial(p):
         resi = bool(SOFT_RESI_RE.search(text))
     return bool(resi and not COMM_RE.search(text))
+
+
+
+def is_finished_work(p: Permit) -> bool:
+    """True when the city record is a certificate of occupancy: the work is already done, not a lead.
+
+    Same rule the niche feeds already use (docs/NICHES.md). A "change of occupancy" is a different
+    kind of permit and is not dropped.
+    """
+    return bool(FINISHED_RE.search(p.work_type or ""))
 
 
 def is_single_family_only(p: Permit) -> bool:

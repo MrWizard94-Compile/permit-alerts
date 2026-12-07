@@ -27,7 +27,7 @@ import requests
 
 from .models import Permit
 from .niches import NICHES
-from .trades import TRADES, is_single_family_only, rule_scope, trade_fit
+from .trades import TRADES, is_finished_work, is_single_family_only, rule_scope, trade_fit
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +50,8 @@ class Analysis:
 
 
 def rules_analysis(p: Permit) -> Analysis:
+    if is_finished_work(p):
+        return Analysis(qualifies=False, scope=rule_scope(p), fit={}, analyzed_by="rules")
     return Analysis(qualifies=not is_single_family_only(p), scope=rule_scope(p), fit=trade_fit(p), analyzed_by="rules")
 
 

@@ -104,3 +104,34 @@ def test_chicago_trade_contractor_already_listed_is_flagged():
     assert p.trade_contacts == {"hvac": "VENT CO"}
     assert "already lists VENT CO (HVAC)" in fit_text(DigestItem(p, "s", {"hvac": "why"}), ["hvac"])
     assert "already lists" not in fit_text(DigestItem(p, "s", {"fitout": "why"}), ["fitout"])
+
+
+def test_certificate_of_occupancy_is_not_a_lead():
+    """Boston certificates of occupancy are real city records already in the niche fixtures.
+
+    The work is finished, so they must not appear in any trade digest (same rule as roofing/signage).
+    A "change of occupancy" (a live job, not a COO) must still qualify.
+    """
+    import json
+    from pathlib import Path
+    from permit_bot.analyst import rules_analysis
+    from permit_bot.sources import normalize_boston
+    from permit_bot.trades import is_finished_work
+
+    rows = json.loads((Path(__file__).parent / "fixtures" / "niche_records.json").read_text())["boston"]
+    by_number = {r["permitnumber"]: r for r in rows}
+
+    coo_hospital = normalize_boston(by_number["COO1846377"])  # $9.2M mixed-use, would otherwise fit HVAC/electrical/fit-out
+    coo_sign = normalize_boston(by_number["COO1911270"])      # sign certificate of occupancy
+    assert coo_hospital.work_type == "Certificate of Occupancy" and coo_sign.work_type == "Certificate of Occupancy"
+    assert is_finished_work(coo_hospital) and is_finished_work(coo_sign)
+    for p in (coo_hospital, coo_sign):
+        a = rules_analysis(p)
+        assert a.qualifies is False and a.fit == {}
+
+    # Change of occupancy / tenant opening is not a certificate of occupancy (ALT1849298, bakery fit-out).
+    change = normalize_boston(by_number["ALT1849298"])
+    assert change.description.startswith("Change Occupancy - New Tenant Fit out for an Angelina's NY Bakery")
+    assert not is_finished_work(change)
+    a = rules_analysis(change)
+    assert a.qualifies and "signage" in a.fit
