@@ -1,0 +1,140 @@
+# Daily commercial-permit digest - free GitHub Actions cron.
+#
+# GitHub cron runs in UTC and can start late. New York 7:00 AM is 12:00 UTC in
+# winter (EST) and 11:00 UTC in summer (EDT), so we schedule BOTH and let the
+# app's guard (`run --scheduled`) decide: it runs on the first trigger at/after
+# 7:00 AM New York time on a weekday and skips the other one.
+#
+# State (seen permits, clients, deliveries) lives in one SQLite file that is
+# encrypted with STATE_ENCRYPTION_KEY and force-pushed to the `bot-state`
+# branch after every run (single commit, so the repo never grows).
+# A 30-day encrypted backup is also uploaded as a workflow artifact.
+name: Daily permit digest
+
+on:
+  schedule:
+    - cron: "0 11 * * 1-5"   # 7:00 AM EDT (summer)
+    - cron: "0 12 * * 1-5"   # 7:00 AM EST (winter)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (print digests, send nothing)"
+        type: boolean
+        default: true
+      force:
+        description: "Ignore the 7 AM / once-a-day guard"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # needed to push the bot-state branch
+
+concurrency:
+  group: permit-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PERMIT_DB_PATH: state/seen_permits.db
+      STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+      BOT_CONTACT_EMAIL: ${{ secrets.BOT_CONTACT_EMAIL }}
+      SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }}
+      LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'auto' }}
+      LLM_MODEL: ${{ vars.LLM_MODEL }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      EMAIL_PROVIDER: ${{ vars.EMAIL_PROVIDER || 'auto' }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_PASS: ${{ secrets.SMTP_PASS }}
+      DIGEST_FROM_EMAIL: ${{ secrets.DIGEST_FROM_EMAIL }}
+      DIGEST_REPLY_TO: ${{ secrets.DIGEST_REPLY_TO }}
+      BUSINESS_POSTAL_ADDRESS: ${{ secrets.BUSINESS_POSTAL_ADDRESS }}
+      MANAGE_SUBSCRIPTION_URL: ${{ secrets.MANAGE_SUBSCRIPTION_URL }}
+      STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+      FIXED_COSTS_PER_MONTH: ${{ vars.FIXED_COSTS_PER_MONTH || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Restore state from bot-state branch
+        id: restore
+        run: |
+          set -euo pipefail
+          if [ -z "${STATE_ENCRYPTION_KEY}" ]; then
+            echo "::error::Secret STATE_ENCRYPTION_KEY is missing"; exit 1
+          fi
+          mkdir -p state
+          if git fetch --depth=1 origin bot-state 2>/dev/null; then
+            git show FETCH_HEAD:seen_permits.db.enc > state/seen_permits.db.enc
+            # If decryption fails we STOP: never start over with an empty DB (that would resend everything).
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_ENCRYPTION_KEY \
+              -in state/seen_permits.db.enc -out state/seen_permits.db
+            echo "Restored state ($(stat -c%s state/seen_permits.db) bytes)"
+          else
+            echo "No bot-state branch yet - first run starts with an empty database."
+          fi
+
+      - name: Run digest
+        run: |
+          set -euo pipefail
+          ARGS="--scheduled"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            [ "${{ inputs.force }}" = "true" ] && ARGS="$ARGS --force"
+            [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
+          fi
+          python -m permit_bot run $ARGS
+
+      - name: Save state to bot-state branch
+        if: always() && steps.restore.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -f state/seen_permits.db ] || { echo "No database to save"; exit 0; }
+          python - <<'PY'
+          import sqlite3
+          c = sqlite3.connect("state/seen_permits.db"); c.execute("PRAGMA wal_checkpoint(TRUNCATE)"); c.close()
+          PY
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:STATE_ENCRYPTION_KEY \
+            -in state/seen_permits.db -out "$RUNNER_TEMP/seen_permits.db.enc"
+          cd "$RUNNER_TEMP" && rm -rf statebranch && mkdir statebranch && cd statebranch
+          git init -q -b bot-state
+          cp "$RUNNER_TEMP/seen_permits.db.enc" .
+          printf 'Encrypted bot state. Do not edit. Written by the Daily permit digest workflow.\n' > README.md
+          git add -A
+          git -c user.name="permit-bot" -c user.email="permit-bot@users.noreply.github.com" \
+            commit -qm "state: run ${{ github.run_id }}"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" bot-state
+
+      - name: Backup encrypted state (30 days)
+        if: always() && steps.restore.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: state-${{ github.run_id }}
+          path: ${{ runner.temp }}/seen_permits.db.enc
+          retention-days: 30
+          if-no-files-found: ignore
+
+  tests:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt && python -m pytest -q
