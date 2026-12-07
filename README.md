@@ -10,6 +10,10 @@ Price: $79/month per client. Fixed running cost: **$0/month** with the recommend
 
 ---
 
+**Also sold: a one-time 30-day permit report** (one city + one trade, CSV + summary, $20). See [docs/REPORT.md](docs/REPORT.md).
+
+---
+
 ## How it works
 
 | Step | What happens | Code |

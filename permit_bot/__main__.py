@@ -160,6 +160,40 @@ def cmd_sample(args, settings) -> int:
     return 0
 
 
+def cmd_permit_report(args, settings) -> int:
+    """Build one 30-day permit report from live city data (or saved raw rows). Sends nothing."""
+    from .report import ReportError, build_report, write_files
+    from .report_render import RenderOptions
+    rows = fetched = None
+    if args.from_raw:
+        saved = json.loads(Path(args.from_raw).read_text())
+        rows, fetched = saved["all_records_returned"], datetime.fromisoformat(saved["fetched_at"])
+    try:
+        rep = build_report(settings, args.city, args.trade, days=args.days, min_valuation=args.min_valuation,
+                           rows=rows, fetched_at=fetched)
+    except ReportError as exc:
+        raise SystemExit(f"Report error: {exc}")
+    opts = RenderOptions(business_name=settings.business_name, business_address=settings.business_address,
+                         max_items=args.max_items)
+    files = write_files(rep, args.out, opts, rows=rep.rows)  # raw city records saved beside the report for re-checking
+    print(json.dumps({"files": {k: str(v) for k, v in files.items()}, "matched": len(rep.items),
+                      "funnel": rep.funnel, "data_through": str(rep.data_through)}, indent=2))
+    return 0
+
+
+def cmd_report_deliver(args, settings) -> int:
+    """Email the one-time report to buyers of the report payment link. --dry-run sends and records nothing."""
+    import os
+    from .report_delivery import run
+    sessions = json.loads(Path(args.session_json).read_text()) if args.session_json else None
+    if isinstance(sessions, dict):
+        sessions = sessions.get("data", [])
+    summary = run(settings, payment_link_id=args.payment_link_id or os.getenv("REPORT_PAYMENT_LINK_ID", ""),
+                  state_path=Path(args.state), dry_run=args.dry_run, lookback_days=args.lookback_days, sessions=sessions)
+    print(json.dumps(summary, indent=2))
+    return 1 if summary["problems"] else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="permit_bot", description="Commercial permit alert digests")
@@ -203,6 +237,26 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("--out", default="samples")
     sm.add_argument("--from-raw", help="re-render from raw_<city>.json files saved by an earlier sample run (offline)")
     sm.set_defaults(func=cmd_sample)
+
+    pr = sub.add_parser("permit-report", parents=[common],
+                        help="one-time report: last N days of real commercial permits for one city + trade (sends nothing)")
+    pr.add_argument("--city", required=True, help="chicago or boston")
+    pr.add_argument("--trade", required=True, help="hvac, electrical, fitout, roofing or signage")
+    pr.add_argument("--days", type=int, default=30)
+    pr.add_argument("--min-valuation", type=int, default=None, help="default: the trade's digest floor")
+    pr.add_argument("--out", default="reports")
+    pr.add_argument("--max-items", type=int, default=10, help="permits listed in the email body (CSV always has all)")
+    pr.add_argument("--from-raw", help="rebuild offline from a raw_*.json saved by an earlier run")
+    pr.set_defaults(func=cmd_permit_report)
+
+    rd = sub.add_parser("report-deliver", parents=[common],
+                        help="email the one-time permit report to people who paid for it (use --dry-run first)")
+    rd.add_argument("--payment-link-id", help="plink_... id of the report payment link (or env REPORT_PAYMENT_LINK_ID)")
+    rd.add_argument("--dry-run", action="store_true", help="show what would be sent; send and record nothing")
+    rd.add_argument("--state", default="state/report_deliveries.json")
+    rd.add_argument("--lookback-days", type=int, default=30)
+    rd.add_argument("--session-json", help="test only: read Checkout Session objects from this JSON file instead of Stripe")
+    rd.set_defaults(func=cmd_report_deliver)
 
     args = p.parse_args(argv)
     if args.cmd == "clients":

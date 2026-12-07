@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import smtplib
 import time
 from email.message import EmailMessage
@@ -42,22 +43,31 @@ def email_provider(settings: Any) -> str | None:
 
 
 def send_email(settings: Any, to: str, subject: str, text: str, html_body: str, *,
-               post: Callable[..., Any] = requests.post, smtp_factory: Callable[..., Any] = smtplib.SMTP) -> None:
+               post: Callable[..., Any] = requests.post, smtp_factory: Callable[..., Any] = smtplib.SMTP,
+               attachments: list[tuple[str, bytes, str]] | None = None, idempotency_key: str | None = None,
+               unsubscribe: bool = True) -> None:
+    """attachments: [(filename, bytes, mime_type)]. idempotency_key: Resend ignores a repeat of the same key for 24 h.
+    unsubscribe=False omits List-Unsubscribe (one-time orders are not a subscription)."""
     provider = email_provider(settings)
     if not provider:
         raise DeliveryError("No email provider configured (set RESEND_API_KEY or SMTP_HOST)")
     if not settings.from_email:
         raise DeliveryError("DIGEST_FROM_EMAIL is not set")
     headers = {}
-    if settings.manage_url:
+    if settings.manage_url and unsubscribe:
         headers["List-Unsubscribe"] = f"<{settings.manage_url}>"
     if provider == "resend":
         body = {"from": settings.from_email, "to": [to], "subject": subject, "text": text, "html": html_body,
                 "headers": headers}
         if settings.reply_to:
             body["reply_to"] = settings.reply_to
-        resp = post("https://api.resend.com/emails", json=body, timeout=30,
-                    headers={"Authorization": f"Bearer {settings.resend_api_key}"})
+        if attachments:
+            body["attachments"] = [{"filename": n, "content": base64.b64encode(data).decode("ascii")}
+                                   for n, data, _mime in attachments]
+        http_headers = {"Authorization": f"Bearer {settings.resend_api_key}"}
+        if idempotency_key:
+            http_headers["Idempotency-Key"] = idempotency_key
+        resp = post("https://api.resend.com/emails", json=body, timeout=30, headers=http_headers)
         if getattr(resp, "status_code", 500) >= 300:
             raise DeliveryError(f"Resend returned HTTP {resp.status_code}: {str(getattr(resp, 'text', ''))[:200]}")
         return
@@ -71,6 +81,9 @@ def send_email(settings: Any, to: str, subject: str, text: str, html_body: str, 
         msg[k] = v
     msg.set_content(text)
     msg.add_alternative(html_body, subtype="html")
+    for name, data, mime in attachments or []:
+        maintype, _, subtype = mime.partition("/")
+        msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=name)
     with smtp_factory(settings.smtp_host, settings.smtp_port, timeout=30) as server:
         server.starttls()
         if settings.smtp_user:

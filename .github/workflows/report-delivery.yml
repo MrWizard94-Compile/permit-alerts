@@ -1,0 +1,119 @@
+# One-time 30-day permit report: emails the report to everyone who paid for it.
+#
+# PREPARED BUT OFF. The hourly schedule below does nothing until BOTH repository variables exist:
+#   REPORT_DELIVERY_ENABLED = true
+#   REPORT_PAYMENT_LINK_ID  = plink_...   (the id of the $20 report payment link, NOT the $79 digest link)
+# You can test it any time by hand: Actions -> "One-time report delivery" -> Run workflow (dry run is the default;
+# a dry run prints what would be sent, with email addresses masked, and sends and records nothing).
+#
+# State = the Checkout Session ids already delivered, in an encrypted file on the `report-state` branch
+# (same openssl scheme as the digest's `bot-state`). Resend also gets an Idempotency-Key per session.
+# Cost: one short run an hour (about 1 billed minute each, roughly 720 minutes a month on the free plan's 2,000);
+# while REPORT_DELIVERY_ENABLED is not "true" the job is skipped and uses no minutes.
+name: One-time report delivery
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (show what would be sent, send nothing)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # needed to push the report-state branch
+
+concurrency:
+  group: permit-report-delivery
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    if: github.event_name == 'workflow_dispatch' || vars.REPORT_DELIVERY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+      BOT_CONTACT_EMAIL: ${{ secrets.BOT_CONTACT_EMAIL }}
+      SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }}
+      LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'auto' }}
+      LLM_MODEL: ${{ vars.LLM_MODEL }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      EMAIL_PROVIDER: ${{ vars.EMAIL_PROVIDER || 'auto' }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      DIGEST_FROM_EMAIL: ${{ secrets.DIGEST_FROM_EMAIL }}
+      DIGEST_REPLY_TO: ${{ secrets.DIGEST_REPLY_TO }}
+      BUSINESS_POSTAL_ADDRESS: ${{ secrets.BUSINESS_POSTAL_ADDRESS }}
+      STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+      REPORT_PAYMENT_LINK_ID: ${{ vars.REPORT_PAYMENT_LINK_ID }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Check settings
+        run: |
+          set -euo pipefail
+          [ -n "${STATE_ENCRYPTION_KEY}" ] || { echo "::error::Secret STATE_ENCRYPTION_KEY is missing"; exit 1; }
+          [ -n "${REPORT_PAYMENT_LINK_ID}" ] || { echo "::error::Repository variable REPORT_PAYMENT_LINK_ID is not set (plink_... of the report payment link)"; exit 1; }
+          case "${REPORT_PAYMENT_LINK_ID}" in plink_*) ;; *) echo "::error::REPORT_PAYMENT_LINK_ID must start with plink_"; exit 1;; esac
+
+      - name: Restore state from report-state branch
+        id: restore
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          if git fetch --depth=1 origin report-state 2>/dev/null; then
+            git show FETCH_HEAD:report_deliveries.json.enc > state/report_deliveries.json.enc
+            # If decryption fails we STOP: starting from an empty list could re-send every report.
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_ENCRYPTION_KEY \
+              -in state/report_deliveries.json.enc -out state/report_deliveries.json
+            echo "Restored delivery state ($(stat -c%s state/report_deliveries.json) bytes)"
+          else
+            echo "No report-state branch yet - first run starts with an empty list."
+          fi
+
+      - name: Deliver reports
+        run: |
+          set -euo pipefail
+          ARGS=""
+          [ "${DRY_RUN}" = "true" ] && ARGS="--dry-run"
+          python -m permit_bot report-deliver $ARGS
+
+      - name: Save state to report-state branch
+        if: always() && steps.restore.outcome == 'success' && env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -f state/report_deliveries.json ] || { echo "Nothing delivered yet - no state to save"; exit 0; }
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:STATE_ENCRYPTION_KEY \
+            -in state/report_deliveries.json -out "$RUNNER_TEMP/report_deliveries.json.enc"
+          cd "$RUNNER_TEMP" && rm -rf statebranch && mkdir statebranch && cd statebranch
+          git init -q -b report-state
+          cp "$RUNNER_TEMP/report_deliveries.json.enc" .
+          printf 'Encrypted list of delivered report order ids. Do not edit. Written by the One-time report delivery workflow.\n' > README.md
+          git add -A
+          git -c user.name="permit-bot" -c user.email="permit-bot@users.noreply.github.com" \
+            commit -qm "state: run ${{ github.run_id }}"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" report-state
+
+      - name: Backup encrypted state (30 days)
+        if: always() && steps.restore.outcome == 'success' && env.DRY_RUN != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-state-${{ github.run_id }}
+          path: ${{ runner.temp }}/report_deliveries.json.enc
+          retention-days: 30
+          if-no-files-found: ignore
