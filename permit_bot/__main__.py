@@ -194,6 +194,69 @@ def cmd_report_deliver(args, settings) -> int:
     return 1 if summary["problems"] else 0
 
 
+def cmd_pest(args, settings) -> int:
+    from . import pest_fulfil
+    conn = db.connect(args.db or settings.db_path)
+    try:
+        if args.action == "build":
+            weekly = True if args.weekly else (False if args.no_weekly else None)
+            summary = pest_fulfil.build(conn, weekly=weekly, outdir=Path(args.outbox))
+            print(json.dumps(summary, indent=2))
+            return 1 if summary["errors"] else 0
+        if args.action in ("run", "send"):
+            # run = build digests for active pest subscribers, then email them (no review hold; paid deliverable).
+            # --dry-run works on a throw-away copy of the database and sends nothing.
+            import sqlite3, tempfile
+            from datetime import datetime, timezone
+            weekly = True if args.weekly else (False if args.no_weekly else None)
+            work = conn
+            if args.dry_run:
+                tmp = Path(tempfile.mkdtemp()) / "pest_dry.db"
+                work = db.connect(str(tmp))
+                conn.backup(work)
+                work.row_factory = sqlite3.Row
+            if args.action == "send":
+                summary = {"send": pest_fulfil.send_pending(work, settings) if not args.dry_run else
+                           {"would_send": [r["id"] for r in pest_fulfil.list_outbox(work, "draft")]}, "errors": []}
+                summary["errors"] = summary["send"].get("errors", [])
+            else:
+                summary = pest_fulfil.run_all(work, settings, weekly=weekly, send_emails=not args.dry_run,
+                                              outdir=Path(args.outbox) if args.dry_run else None)
+                if args.dry_run and summary.get("build"):
+                    summary["dry_run_would_send"] = [d["outbox_id"] for d in summary["build"]["drafts"]]
+            if args.dry_run:
+                print("[pest] DRY RUN: nothing was sent and nothing was saved")
+            print(json.dumps(summary, indent=2, default=str))
+            return 1 if summary["errors"] else 0
+        if args.action == "outbox":
+            rows = pest_fulfil.list_outbox(conn, None if args.all else "draft")
+            if not rows:
+                print("No drafts.")
+            for r in rows:
+                print(f"#{r['id']:<3} {r['status']:<9} {r['kind']:<6} sub={r['subscriber_id']} to={r['to_email']} | {r['subject']}"
+                      + (f" | {r['note']}" if r["note"] else ""))
+            return 0
+        if args.action == "cancel":
+            if args.outbox_id is None:
+                raise SystemExit("--id is required")
+            n = conn.execute("UPDATE pest_outbox SET status='cancelled' WHERE id = ? AND status IN ('draft','approved')",
+                             (args.outbox_id,)).rowcount
+            conn.commit()
+            print(f"Draft #{args.outbox_id} cancelled" if n else f"No draft/approved outbox item #{args.outbox_id}")
+            return 0
+        if args.action == "subscribers":
+            rows = list(conn.execute("SELECT * FROM pest_subscribers ORDER BY id"))
+            if not rows:
+                print("No pest subscribers yet.")
+            for r in rows:
+                print(f"#{r['id']:<3} {r['status']:<7} {r['city'] or '?':<8} {r['email'] or ''} subscribed {r['subscribed_at']} "
+                      f"first digest {'built' if r['first_digest_at'] else 'NOT built'}" + (f"  NOTE: {r['notes']}" if r["notes"] else ""))
+            return 0
+    finally:
+        conn.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="permit_bot", description="Commercial permit alert digests")
@@ -257,6 +320,15 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--lookback-days", type=int, default=30)
     rd.add_argument("--session-json", help="test only: read Checkout Session objects from this JSON file instead of Stripe")
     rd.set_defaults(func=cmd_report_deliver)
+    pe = sub.add_parser("pest", parents=[common], help="WPAI Pest Leads: 'run' builds and emails the paid digests; also build/send/outbox/subscribers/cancel")
+    pe.add_argument("action", choices=["run", "send", "build", "outbox", "subscribers", "cancel"])
+    pe.add_argument("--id", type=int, dest="outbox_id", help="cancel: outbox draft id")
+    pe.add_argument("--weekly", action="store_true", help="also build weekly digests (default: only on Mondays)")
+    pe.add_argument("--no-weekly", action="store_true", help="never build weekly digests in this run")
+    pe.add_argument("--outbox", default="../pest/outbox", help="folder for draft .md/.html/.csv files")
+    pe.add_argument("--dry-run", action="store_true", help="run/send: work on a copy of the database and send nothing")
+    pe.add_argument("--all", action="store_true", help="outbox: show all statuses, not only drafts")
+    pe.set_defaults(func=cmd_pest)
 
     args = p.parse_args(argv)
     if args.cmd == "clients":

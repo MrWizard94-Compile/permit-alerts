@@ -9,6 +9,7 @@
 # encrypted with STATE_ENCRYPTION_KEY and force-pushed to the `bot-state`
 # branch after every run (single commit, so the repo never grows).
 # A 30-day encrypted backup is also uploaded as a workflow artifact.
+# The same run also fulfils WPAI Pest Leads (step "Pest digests") from the same state file.
 name: Daily permit digest
 
 on:
@@ -97,6 +98,20 @@ jobs:
             [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
           fi
           python -m permit_bot run $ARGS
+
+      # WPAI Pest Leads ($99/mo): builds and emails the paid digests for active pest subscribers (first digest
+      # within 1 business day of the purchase, covering the last 7 days; weekly on Mondays). Same Resend account and
+      # from-address as the permit digests, no new secrets. With no pest subscribers it does nothing.
+      # Runs after the digest run so the Stripe sync inside it has already recorded any new pest purchase.
+      - name: Pest digests
+        if: always() && steps.restore.outcome == 'success'
+        run: |
+          set -euo pipefail
+          ARGS=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="--dry-run"
+          fi
+          python -m permit_bot pest run $ARGS
 
       - name: Save state to bot-state branch
         if: always() && steps.restore.outcome == 'success'

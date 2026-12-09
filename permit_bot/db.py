@@ -85,6 +85,59 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 """
 
 
+
+# ------------------------------------------------------------------ migrations (added Dec 9, 2026)
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Add columns/tables that older databases don't have yet. Safe to run on every connect."""
+    cols = _columns(conn, "clients")
+    if "plan" not in cols:   # 'standard' ($79) or 'exclusive_seat' ($149)
+        conn.execute("ALTER TABLE clients ADD COLUMN plan TEXT NOT NULL DEFAULT 'standard'")
+    if "zone" not in cols:   # seat zone key, e.g. chinorth (NULL for standard clients)
+        conn.execute("ALTER TABLE clients ADD COLUMN zone TEXT")
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS pest_subscribers (
+        id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+        name                    TEXT,
+        email                   TEXT,
+        city                    TEXT,               -- chicago | boston (from checkout custom field "city")
+        service_area            TEXT,               -- optional free text from checkout
+        status                  TEXT NOT NULL DEFAULT 'active',   -- active | paused
+        stripe_customer_id      TEXT,
+        stripe_subscription_id  TEXT UNIQUE,
+        checkout_session_id     TEXT,
+        subscribed_at           TEXT NOT NULL,      -- UTC ISO, from the Stripe event time
+        first_digest_at         TEXT,               -- when the first digest was built+queued
+        notes                   TEXT,
+        updated_at              TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS pest_deliveries (
+        subscriber_id  INTEGER NOT NULL REFERENCES pest_subscribers(id),
+        record_key     TEXT NOT NULL,               -- "<city>:<inspection id or license>:<inspection date>"
+        queued_at      TEXT NOT NULL,
+        PRIMARY KEY (subscriber_id, record_key)     -- a record is never put in the same subscriber's digest twice
+    );
+    CREATE TABLE IF NOT EXISTS pest_outbox (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscriber_id  INTEGER NOT NULL REFERENCES pest_subscribers(id),
+        kind           TEXT NOT NULL,               -- first | weekly
+        to_email       TEXT NOT NULL,
+        subject        TEXT NOT NULL,
+        body_text      TEXT NOT NULL,
+        body_html      TEXT NOT NULL,
+        csv_text       TEXT,
+        status         TEXT NOT NULL DEFAULT 'draft',   -- draft | approved | sent | cancelled
+        created_at     TEXT NOT NULL,
+        sent_at        TEXT,
+        note           TEXT
+    );
+    """)
+    conn.commit()
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -101,6 +154,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
     conn.commit()
+    migrate(conn)
     return conn
 
 
@@ -161,13 +215,14 @@ def prune_raw(conn: sqlite3.Connection, older_than_iso: str) -> None:
 
 # ------------------------------------------------------------------ clients
 CLIENT_FIELDS = ("name", "email", "cities", "trades", "min_valuation", "channel", "slack_webhook_url", "status",
-                 "notes", "stripe_customer_id", "stripe_subscription_id")
+                 "notes", "stripe_customer_id", "stripe_subscription_id", "plan", "zone")
 
 
 def add_client(conn: sqlite3.Connection, **fields: Any) -> int:
     data = {k: fields.get(k) for k in CLIENT_FIELDS}
     data["status"] = data["status"] or "active"
     data["min_valuation"] = int(data["min_valuation"] or 100_000)
+    data["plan"] = data.get("plan") or "standard"
     at = now_iso()
     cur = conn.execute(
         f"INSERT INTO clients ({', '.join(CLIENT_FIELDS)}, created_at, updated_at) "

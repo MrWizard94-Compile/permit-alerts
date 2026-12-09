@@ -57,6 +57,42 @@ def preview_clients(cities: list[str]) -> list[dict[str, Any]]:
              "slack_webhook_url": None, "status": "active"} for n, c in enumerate(cities)]
 
 
+def apply_zone_rules(conn, client: dict[str, Any], matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Filter one client's matched permits by exclusive-seat zones.
+
+    * exclusive_seat client: keep only permits whose zone == the client's zone.
+    * standard client: drop a permit when, for EVERY trade the permit fits for this client,
+      an active seat exists for that trade in the permit's zone. A permit that can't be placed
+      in a zone is dropped only if an active seat exists for one of those trades in that city.
+    """
+    from .zones import ZONE_CITY, zone_of_permit
+    seats = [dict(r) for r in conn.execute(
+        "SELECT id, zone, trades FROM clients WHERE plan = 'exclusive_seat' AND status = 'active' AND zone IS NOT NULL")]
+    plan = client.get("plan") or "standard"
+    if plan == "exclusive_seat":
+        zone = client.get("zone")
+        if not zone:
+            return []   # seat without a zone: send nothing until a human fixes it (flagged NEEDS SETUP)
+        return [r for r in matches if zone_of_permit(r["permit"]) == zone]
+    if not seats:
+        return matches
+    client_trades = set(split(client["trades"]))
+    held = {(s["zone"], t) for s in seats for t in split(s["trades"])}
+    held_city = {(ZONE_CITY.get(s["zone"]), t) for s in seats for t in split(s["trades"])}
+    out = []
+    for r in matches:
+        permit = r["permit"]
+        fit_trades = {t for t in client_trades if t in r["fit"]}
+        zone = zone_of_permit(permit)
+        if zone is None:
+            if any((permit.source, t) in held_city for t in fit_trades):
+                continue
+        elif fit_trades and all((zone, t) in held for t in fit_trades):
+            continue
+        out.append(r)
+    return out
+
+
 def run(conn, settings: Any, *, mode: str = "live", scheduled: bool = False, force: bool = False,
         only_cities: list[str] | None = None, fetcher: Fetcher | None = None, outbox: Path | None = None,
         out: Callable[[str], None] = print, post: Callable[..., Any] = requests.post,
@@ -145,6 +181,12 @@ def run(conn, settings: Any, *, mode: str = "live", scheduled: bool = False, for
                    and (r["permit"].valuation or 0) >= minv
                    and any(t in r["fit"] for t in trades)
                    and r["permit"].key not in done]
+        # Exclusive-seat rules (zones): a seat holder gets only their zone; a standard ($79) client
+        # does not get permits in a zone where an active seat exists for that trade.
+        before = len(matches)
+        matches = apply_zone_rules(conn, c, matches)
+        if len(matches) != before:
+            summary.setdefault("zone_filter", {})[str(cid)] = {"removed": before - len(matches)}
         matches.sort(key=lambda r: r["permit"].valuation or 0, reverse=True)
         shown = matches[: settings.max_items_per_digest]
         down = [SOURCES[k].label for k in cities if k in failed]

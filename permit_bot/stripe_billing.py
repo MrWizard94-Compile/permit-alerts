@@ -137,6 +137,32 @@ def client_fields_from_session(session: dict[str, Any], default_min: int = 100_0
     }
 
 
+# ------------------------------------------------------------ which product?
+# Each Stripe Payment Link carries metadata set by us (Dec 9, 2026):
+#   pest link  plink_1UkiymLerQPRZ0MUXUZP9NVh : app=pest-alerts
+#   seat link  plink_1UkizBLerQPRZ0MUrF3yX3Xy : app=permit-alerts, plan=exclusive-seat
+# Stripe copies Payment Link metadata onto the Checkout Session. The link id is a second check.
+PEST_LINK_IDS = {"plink_1UkiymLerQPRZ0MUXUZP9NVh"}
+SEAT_LINK_IDS = {"plink_1UkizBLerQPRZ0MUrF3yX3Xy"}
+
+
+def _meta(obj: dict[str, Any]) -> dict[str, str]:
+    return {str(k).lower(): str(v) for k, v in (obj.get("metadata") or {}).items()}
+
+
+def product_of_session(session: dict[str, Any]) -> str:
+    """'pest', 'seat' or 'permit' (the $79 Permit Alerts plans, including the one-time report)."""
+    meta = _meta(session)
+    link = session.get("payment_link")
+    if isinstance(link, dict):
+        link = link.get("id")
+    if meta.get("app") == "pest-alerts" or link in PEST_LINK_IDS:
+        return "pest"
+    if meta.get("plan") == "exclusive-seat" or link in SEAT_LINK_IDS:
+        return "seat"
+    return "permit"
+
+
 # ---------------------------------------------------------------- handling
 def apply_event(conn, event: dict[str, Any], default_min: int = 100_000) -> str:
     """Apply one Stripe event to the clients table. Returns a short action string."""
@@ -148,15 +174,20 @@ def apply_event(conn, event: dict[str, Any], default_min: int = 100_000) -> str:
     obj = (event.get("data") or {}).get("object") or {}
     action = "ignored"
     if etype == "checkout.session.completed":
-        action = _on_checkout(conn, obj, default_min)
-    elif etype == "customer.subscription.deleted":
-        action = _set_status(conn, obj, "paused", "subscription canceled")
-    elif etype == "customer.subscription.updated":
-        status = obj.get("status")
-        if status in ENDED_STATUSES:
-            action = _set_status(conn, obj, "paused", f"subscription {status}")
-        elif status in ACTIVE_STATUSES:
-            action = _set_status(conn, obj, "active", None, only_if_paused_by_billing=True)
+        action = _on_checkout(conn, obj, default_min, event.get("created"))
+    elif etype in ("customer.subscription.deleted", "customer.subscription.updated"):
+        from . import pest_fulfil
+        pest_action = pest_fulfil.on_subscription_event(conn, etype, obj)
+        if pest_action is not None:
+            action = pest_action
+        elif etype == "customer.subscription.deleted":
+            action = _set_status(conn, obj, "paused", "subscription canceled")
+        else:
+            status = obj.get("status")
+            if status in ENDED_STATUSES:
+                action = _set_status(conn, obj, "paused", f"subscription {status}")
+            elif status in ACTIVE_STATUSES:
+                action = _set_status(conn, obj, "active", None, only_if_paused_by_billing=True)
     conn.execute("INSERT OR IGNORE INTO stripe_events (event_id, type, created, action, processed_at) VALUES (?,?,?,?,?)",
                  (event_id, etype, event.get("created"), action, db.now_iso()))
     conn.commit()
@@ -164,7 +195,11 @@ def apply_event(conn, event: dict[str, Any], default_min: int = 100_000) -> str:
     return action
 
 
-def _on_checkout(conn, session: dict[str, Any], default_min: int) -> str:
+def _on_checkout(conn, session: dict[str, Any], default_min: int, event_created: int | None = None) -> str:
+    product = product_of_session(session)
+    if product == "pest":
+        from . import pest_fulfil
+        return pest_fulfil.on_checkout(conn, session, event_created)
     if session.get("mode") not in (None, "subscription"):
         return "ignored: not a subscription checkout"
     if session.get("payment_status") not in (None, "paid", "no_payment_required"):
@@ -173,6 +208,10 @@ def _on_checkout(conn, session: dict[str, Any], default_min: int) -> str:
     problems = fields.pop("problems")
     # A paying client with an unusable setup is paused + flagged so a human fixes it (never silently dropped).
     status = "active" if fields["cities"] and fields["trades"] else "paused"
+    seat_extra = _seat_fields(conn, session, fields, problems) if product == "seat" else {"plan": "standard", "zone": None}
+    if product == "seat" and seat_extra.pop("_pause", False):
+        status = "paused"
+    fields.update(seat_extra)
     fields["notes"] = ("NEEDS SETUP: " + "; ".join(problems)) if problems else None
     fields["status"] = status
     fields["cities"] = fields["cities"] or "unset"
@@ -183,6 +222,35 @@ def _on_checkout(conn, session: dict[str, Any], default_min: int) -> str:
         return f"updated client {existing['id']} ({status})"
     cid = db.add_client(conn, **fields)
     return f"created client {cid} ({status})"
+
+
+def _seat_fields(conn, session: dict[str, Any], fields: dict[str, Any], problems: list[str]) -> dict[str, Any]:
+    """Zone + exclusivity checks for an exclusive-seat checkout."""
+    from .zones import ZONE_CITY, resolve_zone
+    meta = _meta(session)
+    custom = _custom_fields(session)
+    zone = resolve_zone(meta.get("zone") or custom.get("zone"))
+    out: dict[str, Any] = {"plan": "exclusive_seat", "zone": zone, "_pause": False}
+    cities = [c for c in fields["cities"].split(",") if c]
+    trades = [t for t in fields["trades"].split(",") if t]
+    if not zone:
+        problems.append("exclusive seat: no valid zone chosen")
+        out["_pause"] = True
+        return out
+    if ZONE_CITY[zone] not in cities or len(cities) != 1:
+        problems.append(f"exclusive seat: zone {zone} is not in the chosen city ({fields['cities'] or 'none'})")
+        out["_pause"] = True
+    if len(trades) != 1:
+        problems.append("exclusive seat: pick exactly one trade")
+        out["_pause"] = True
+    taken = conn.execute(
+        "SELECT id FROM clients WHERE plan = 'exclusive_seat' AND status = 'active' AND zone = ? AND trades = ? "
+        "AND COALESCE(stripe_subscription_id, '') != COALESCE(?, '')",
+        (zone, fields["trades"], fields.get("stripe_subscription_id"))).fetchone()
+    if taken:
+        problems.append(f"SEAT TAKEN: zone {zone} / {fields['trades']} is held by client {taken['id']}; refund this buyer in full")
+        out["_pause"] = True
+    return out
 
 
 def _set_status(conn, sub: dict[str, Any], status: str, note: str | None, only_if_paused_by_billing: bool = False) -> str:
