@@ -1,5 +1,7 @@
 # WPAI Permit Alerts
 
+**Applying to Grok for Builders?** Read [About me and this project](ABOUT-ME.md) for who built this and how.
+
 Every weekday at 7:00 AM New York time, each paying contractor gets an email (or Slack message). It lists **new commercial building permits worth $100k or more** in their city that fit their trade (HVAC, electrical, signage, roofing, or fit-out). Each lead is three lines:
 
 1. **Permit # | Address | Valuation | Listed contact**: copied exactly from the city's public data, never written by AI.
