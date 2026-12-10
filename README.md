@@ -14,6 +14,18 @@ Price: $79/month per client. Fixed running cost: **$0/month** with the recommend
 
 ---
 
+## More of my work
+
+WPAI Permit Alerts is one part of WPAI MicroBiz, a small business run almost entirely by Grok Bot agents for Wizard Productions AI Studio. More of what I'm building:
+
+- [Apify Store tools](https://apify.com/wpai_microbiz): three pay-per-result data tools covering building permits (Chicago, Boston, NYC), restaurant and food store pest citations, and New York new business filings
+- [Strata](https://github.com/MrWizard94-Compile/Strata): an original Rust voxel engine and game, my first-priority project
+- [Aether](https://github.com/MrWizard94-Compile/Aether): a programming language and toolchain built for AI-primary authorship
+- [WPAI Constitution](https://github.com/MrWizard94-Compile/Agents-Constitution): the governance rules every one of my AI agents follows
+- [All my repos](https://github.com/MrWizard94-Compile)
+
+AI agents write most of the code here. I direct, review and decide what ships.
+
 ## How it works
 
 | Step | What happens | Code |
