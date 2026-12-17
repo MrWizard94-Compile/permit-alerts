@@ -22,7 +22,7 @@ To be clear, there's no revenue yet. These are real products that are live and f
 - **Strata** (https://github.com/MrWizard94-Compile/Strata) is my first-priority project: an original Rust voxel engine and game.
 - **Aether** (https://github.com/MrWizard94-Compile/Aether) is a local-first programming language and toolchain built for AI-primary authorship. It compiles to its own verified bytecode and runs it in its own VM, and its seed compiler is written in Aether itself.
 - **SEF**, the WPAI Shared Execution Framework (https://github.com/MrWizard94-Compile/WPAI-Shared-Execution-Framework), is a controlled way for agents to run approved operations, with sealed contracts, authorization policy and execution receipts, over CLI and MCP.
-- **CGP**, the Composable Game Platform (https://github.com/MrWizard94-Compile/Composable-Game-Platform), is a host that loads, validates and orders independently packaged game systems.
+- **CMSP**, the Composable Modularized Software Platform (https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform), is a host that loads, validates and orders independently packaged software modules.
 
 I've also done experimental research into new computing architectures with AI, including EP-GRM in my Grok-Playground repo.
 
