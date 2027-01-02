@@ -195,6 +195,17 @@ def apply_event(conn, event: dict[str, Any], default_min: int = 100_000) -> str:
     return action
 
 
+def _with_welcome(conn, session: dict[str, Any], action: str) -> str:
+    """After a Permit Alerts checkout is recorded, send the $39 trial welcome email once (never breaks the sync)."""
+    try:
+        from . import welcome_email
+        note = welcome_email.maybe_send_welcome(conn, session)
+    except Exception as exc:  # the client record must still be saved even if the welcome step fails
+        log.warning("welcome email step failed for %s: %s", session.get("id"), exc)
+        note = f"welcome: error {type(exc).__name__}"
+    return f"{action}; {note}" if note else action
+
+
 def _on_checkout(conn, session: dict[str, Any], default_min: int, event_created: int | None = None) -> str:
     product = product_of_session(session)
     if product == "pest":
@@ -219,9 +230,9 @@ def _on_checkout(conn, session: dict[str, Any], default_min: int, event_created:
     existing = db.find_client_by_stripe(conn, fields["stripe_subscription_id"], fields["stripe_customer_id"])
     if existing:
         db.update_client(conn, existing["id"], **fields)
-        return f"updated client {existing['id']} ({status})"
+        return _with_welcome(conn, session, f"updated client {existing['id']} ({status})")
     cid = db.add_client(conn, **fields)
-    return f"created client {cid} ({status})"
+    return _with_welcome(conn, session, f"created client {cid} ({status})")
 
 
 def _seat_fields(conn, session: dict[str, Any], fields: dict[str, Any], problems: list[str]) -> dict[str, Any]:
@@ -286,6 +297,11 @@ def pull_events(conn, api_key: str, *, get: Callable[..., Any] = requests.get, d
             break
         starting_after = data["data"][-1]["id"]
     actions = []
+    try:  # retry $39 trial welcome emails that failed or could not be classified last time
+        from . import welcome_email
+        actions.extend(welcome_email.retry_pending(conn))
+    except Exception as exc:
+        log.warning("welcome email retry failed: %s", exc)
     for event in sorted(events, key=lambda e: e.get("created", 0)):
         actions.append(f"{event.get('type')} {event.get('id')}: {apply_event(conn, event, default_min)}")
     return actions
